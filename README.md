@@ -107,7 +107,9 @@ Three independent concepts:
   pre-ticked — picking none is a valid choice, and leaves the cadence below as
   the only trigger.
 - **Escalation cadence** (`REMINDER_ESCALATION`, tracker-wide) then **repeats**
-  the alert on an interval that shortens as expiry approaches.
+  the alert on an interval that shortens as expiry approaches. It runs no
+  matter which milestones are ticked, so ticking only `10d` does **not** mean
+  "only at 10 days" — see *Per-item repeat schedule* below.
 - **Severity** (`healthy → notice → warning → urgent → critical → expired`) decides
   how each certificate *looks*, derived from configurable day cutoffs.
 
@@ -148,6 +150,29 @@ Consequences, by design:
 - **No channel, no mark.** A certificate that's due but has no deliverable channel is
   skipped and left un-marked, so it alerts as soon as you add one. Transient send
   failures are retried on the next scan.
+
+### Per-item repeat schedule
+
+The **Repeat schedule** field on each certificate or token picks which ladder
+the cadence uses for that one entry:
+
+| Choice | Stored as | Behaviour |
+|---|---|---|
+| Tracker default | `null` | Follows `REMINDER_ESCALATION` (every existing entry) |
+| Custom | e.g. `[{"within_days":14,"every_days":3}]` | Replaces the tracker ladder for this entry only |
+| Off | `[]` | No repeats — only the ticked milestones, plus one expired alert |
+
+A custom ladder follows the same rules as the tracker one: the tightest step
+that applies wins, and it keeps repeating after expiry. Examples:
+
+- `14:3` with the 10d milestone → alerts at 14, 11, 10, 7, 4, 1 days left, then
+  every 3 days after expiry.
+- `14:3` plus `3:1` → every 3 days from 14 days out, daily for the last 3.
+- Off with only 10d ticked → one alert at 10 days left, one when it expires.
+
+The form previews the exact days an entry will alert on. **Off** with no
+milestones is refused, because nothing would fire before the expiry date.
+Rotating an entry carries its repeat schedule over to the replacement.
 
 ## Access control
 
@@ -351,7 +376,7 @@ port 587 negotiates STARTTLS automatically.
 | `SEVERITY_URGENT_DAYS` | `30` | ≤ this ⇒ urgent |
 | `SEVERITY_CRITICAL_DAYS` | `7` | ≤ this ⇒ critical |
 | `REMINDER_DEFAULT_DAYS` | *(empty)* | Milestones pre-ticked in the Add form; blank means the person choosing picks them |
-| `REMINDER_ESCALATION` | `45:5,30:3,10:1` | Repeat ladder, `within_days:every_days` |
+| `REMINDER_ESCALATION` | `45:5,30:3,10:1` | Repeat ladder, `within_days:every_days`; an entry can override it |
 | `AUTH_ENABLED` | `true` | `false` runs everything as the bootstrap admin (dev only) |
 | `SESSION_TTL_HOURS` | `12` | Sliding session lifetime |
 | `COOKIE_SECURE` | from `BASE_URL` | `Secure` flag on the session cookie |

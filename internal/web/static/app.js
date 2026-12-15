@@ -262,6 +262,10 @@ createApp({
         issued_date: todayStr(),
         expiry_date: "",
         reminder_days: [],
+        // Repeat schedule: "default" follows the tracker-wide ladder, "custom"
+        // uses repeat_rules for this item only, "off" means milestones only.
+        repeat_mode: "default",
+        repeat_rules: [{ within_days: 14, every_days: 3 }],
         teams_webhook_url: "",
         emails_text: "",
         notes: "",
@@ -326,6 +330,77 @@ createApp({
       if (c.reminder_interval_days === 1) return "repeats daily";
       return "repeats every " + c.reminder_interval_days + " days";
     }
+
+    // ---------- repeat schedule ----------
+    function everyText(n) { return n === 1 ? "every day" : "every " + n + " days"; }
+    function ladderText(ladder) {
+      return ladder.slice().sort((a, b) => b.within_days - a.within_days)
+        .map((r) => "≤" + r.within_days + "d " + everyText(r.every_days)).join(", ");
+    }
+    // What the card shows under "Repeats": whose ladder this item follows.
+    function repeatText(c) {
+      const own = c.reminder_escalation;
+      if (own == null) return "tracker default";
+      if (own.length === 0) return "off — milestones only";
+      return "custom: " + ladderText(own);
+    }
+    function intervalFor(ladder, days) {
+      const asc = ladder.slice().sort((a, b) => a.within_days - b.within_days);
+      for (const r of asc) if (days <= r.within_days) return r.every_days;
+      return 0;
+    }
+    // The custom rows that would survive the server's validation, as numbers.
+    function validRules(rows) {
+      return rows
+        .map((r) => ({ within_days: Number(r.within_days), every_days: Number(r.every_days) }))
+        .filter((r) => Number.isInteger(r.within_days) && r.within_days >= 0 &&
+                       Number.isInteger(r.every_days) && r.every_days >= 1);
+    }
+    const formLadder = computed(() => {
+      if (form.repeat_mode === "off") return [];
+      if (form.repeat_mode === "custom") return validRules(form.repeat_rules);
+      return escalation.value;
+    });
+    // Replays the scheduler's decision (internal/scheduler evaluate) one scan a
+    // day over a fresh cycle, so the form can say exactly which days alert
+    // instead of leaving people to work out how milestones and repeats mix.
+    const alertPlan = computed(() => {
+      const ladder = formLadder.value;
+      const milestones = form.reminder_days.slice();
+      const top = Math.max(0, ...milestones, ...ladder.map((r) => r.within_days));
+      const sent = new Set();
+      let last = null;
+      const days = [];
+      for (let d = top; d >= 0; d--) {
+        const due = milestones.filter((m) => d <= m && !sent.has(m));
+        const iv = intervalFor(ladder, d);
+        if (due.length || (iv > 0 && (last === null || last - d >= iv))) {
+          due.forEach((m) => sent.add(m));
+          days.push(d);
+          last = d;
+        }
+      }
+      // Runs of three or more consecutive days collapse to "10→0 daily".
+      const parts = [];
+      for (let i = 0; i < days.length;) {
+        let j = i;
+        while (j + 1 < days.length && days[j] - days[j + 1] === 1) j++;
+        if (j - i >= 2) { parts.push(days[i] + "→" + days[j] + " daily"); i = j + 1; }
+        else { parts.push(String(days[i])); i++; }
+      }
+      const after = intervalFor(ladder, -1);
+      return {
+        before: parts.join(", "),
+        after: after ? "an expired alert, then " + everyText(after) + " until rotated"
+                     : "one expired alert",
+      };
+    });
+    function addRepeatRule() {
+      const rows = form.repeat_rules;
+      const lowest = rows.length ? Math.min(...rows.map((r) => Number(r.within_days) || 0)) : 14;
+      rows.push({ within_days: Math.max(0, Math.floor(lowest / 2)), every_days: 1 });
+    }
+    function removeRepeatRule(i) { form.repeat_rules.splice(i, 1); }
     // Initials for the owner chip — two letters at most, from a username like
     // "alice" or "a.chen".
     function initials(name) {
@@ -656,6 +731,12 @@ createApp({
         issued_date: c.issued_date.slice(0, 10),
         expiry_date: c.expiry_date.slice(0, 10),
         reminder_days: c.reminder_days.slice(),
+        repeat_mode: c.reminder_escalation == null ? "default"
+          : c.reminder_escalation.length === 0 ? "off" : "custom",
+        repeat_rules: c.reminder_escalation && c.reminder_escalation.length
+          ? c.reminder_escalation.slice().sort((a, b) => b.within_days - a.within_days)
+              .map((r) => ({ within_days: r.within_days, every_days: r.every_days }))
+          : [{ within_days: 14, every_days: 3 }],
         teams_webhook_url: c.teams_webhook_url || "",
         emails_text: (c.notify_emails || []).join(", "),
         notes: c.notes || "",
@@ -677,6 +758,17 @@ createApp({
       formError.value = "";
       if (!form.name.trim()) { formError.value = "Name is required."; return; }
       if (!form.expiry_date) { formError.value = "Expiry date is required."; return; }
+      if (form.repeat_mode === "custom") {
+        if (!form.repeat_rules.length) { formError.value = "Add at least one repeat step, or pick another repeat option."; return; }
+        if (validRules(form.repeat_rules).length !== form.repeat_rules.length) {
+          formError.value = "Each repeat step needs a whole number of days (0 or more) and an interval of at least 1 day.";
+          return;
+        }
+      }
+      if (form.repeat_mode === "off" && !form.reminder_days.length) {
+        formError.value = "With repeats off, pick at least one milestone — otherwise nothing alerts before it expires.";
+        return;
+      }
 
       const payload = {
         name: form.name.trim(),
@@ -685,6 +777,8 @@ createApp({
         issued_date: form.issued_date,
         expiry_date: form.expiry_date,
         reminder_days: form.reminder_days.slice().sort((a, b) => a - b),
+        reminder_escalation: form.repeat_mode === "default" ? null
+          : form.repeat_mode === "off" ? [] : validRules(form.repeat_rules),
         teams_webhook_url: form.teams_webhook_url.trim(),
         notify_emails: parseEmails(form.emails_text),
         notes: form.notes.trim(),
@@ -1074,7 +1168,8 @@ createApp({
       activeCerts, rotatedCerts, deletedCerts, envCerts, counts, filteredCerts,
       pendingRenewals, myReviewQueue, awaitingOthers, activeUsers,
       pendingDeletions, myDeletionQueue, awaitingDeletionOthers, reviewQueueCount,
-      severities: SEVERITIES, sevColor, sevLabel, cadenceText, statusLabel,
+      severities: SEVERITIES, sevColor, sevLabel, cadenceText, repeatText, statusLabel,
+      alertPlan, addRepeatRule, removeRepeatRule, ladderText,
       fmtDateTime, fmtBytes,
       // certs
       showModal, editing, saving, formError, form,
@@ -1462,6 +1557,10 @@ createApp({
             </span>
           </div>
           <div class="detail-row">
+            <span class="k">Repeats</span>
+            <span class="v">{{ repeatText(c) }}</span>
+          </div>
+          <div class="detail-row">
             <span class="k">Alert cadence</span>
             <span class="v" :class="{ hot: c.reminder_interval_days === 1 }">{{ cadenceText(c) }}</span>
           </div>
@@ -1843,13 +1942,48 @@ createApp({
               :class="{ on: form.reminder_days.includes(d) }" @click="toggleDay(d)">{{ d }}d</button>
           </div>
           <span v-if="form.reminder_days.length" class="hint">One alert per milestone as the deadline approaches.</span>
-          <span v-else class="hint">None picked — no milestone alerts. It still escalates on the
-            schedule below once expiry gets close, so it will not go unwatched.</span>
-          <div v-if="escalation.length" class="escalation-note">
-            <strong>Then it escalates automatically:</strong>
-            <span v-for="(r, i) in escalation" :key="r.within_days">
-              under {{ r.within_days }} days → every {{ r.every_days === 1 ? 'day' : r.every_days + ' days' }}<template v-if="i < escalation.length - 1">, </template>
-            </span>
+          <span v-else-if="form.repeat_mode === 'off'" class="hint">None picked — with repeats off as
+            well, nothing would alert before expiry. Pick a milestone or turn repeats on.</span>
+          <span v-else class="hint">None picked — no milestone alerts. It still alerts on the
+            repeat schedule below once expiry gets close, so it will not go unwatched.</span>
+        </div>
+
+        <div class="field">
+          <label>Repeat schedule</label>
+          <div class="day-toggle">
+            <button type="button" :class="{ on: form.repeat_mode === 'default' }"
+              @click="form.repeat_mode = 'default'">Tracker default</button>
+            <button type="button" :class="{ on: form.repeat_mode === 'custom' }"
+              @click="form.repeat_mode = 'custom'">Custom</button>
+            <button type="button" :class="{ on: form.repeat_mode === 'off' }"
+              @click="form.repeat_mode = 'off'">Off</button>
+          </div>
+          <span v-if="form.repeat_mode === 'default'" class="hint">
+            Same as every other entry: {{ escalation.length ? ladderText(escalation) : 'no repeats' }}.
+          </span>
+          <span v-else-if="form.repeat_mode === 'off'" class="hint">
+            No repeats — only the milestones above fire, plus one alert once it has expired.
+          </span>
+          <template v-else>
+            <span class="hint">For this {{ kindLower(form.kind) }} only. The tightest step that
+              applies wins, and it keeps repeating after expiry until rotated.</span>
+            <div class="repeat-rules">
+              <div v-for="(r, i) in form.repeat_rules" :key="i" class="repeat-rule">
+                <span>From</span>
+                <input type="number" min="0" step="1" v-model.number="r.within_days" aria-label="Days before expiry" />
+                <span>days left, every</span>
+                <input type="number" min="1" step="1" v-model.number="r.every_days" aria-label="Repeat interval in days" />
+                <span>{{ r.every_days === 1 ? 'day' : 'days' }}</span>
+                <button type="button" class="btn btn-sm btn-ghost" @click="removeRepeatRule(i)"
+                  :disabled="form.repeat_rules.length === 1" title="Remove this step">Remove</button>
+              </div>
+              <button v-if="form.repeat_rules.length < 10" type="button" class="btn btn-sm"
+                @click="addRepeatRule">+ Add a tighter step</button>
+            </div>
+          </template>
+          <div class="escalation-note">
+            <strong>Alerts at (days left):</strong>
+            {{ alertPlan.before || 'none before expiry' }} · then {{ alertPlan.after }}.
           </div>
         </div>
 

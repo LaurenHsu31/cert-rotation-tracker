@@ -11,6 +11,7 @@ import (
 
 	"certtracker/internal/models"
 	"certtracker/internal/notify"
+	"certtracker/internal/reminder"
 	"certtracker/internal/severity"
 	"certtracker/internal/store"
 )
@@ -21,7 +22,7 @@ import (
 // are bearer credentials for a channel.
 func (a *API) present(c *models.Certificate, actor store.Actor, isAdmin bool) {
 	c.Enrich(time.Now(), a.cfg.Location, a.cuts)
-	c.ReminderIntervalD = a.cfg.ReminderEscalation.IntervalFor(c.DaysRemaining)
+	c.ReminderIntervalD = c.Escalation(a.cfg.ReminderEscalation).IntervalFor(c.DaysRemaining)
 	privileged := isAdmin || c.OwnedBy(actor.ID)
 	c.CanEdit = privileged && c.IsLive()
 	if !privileged {
@@ -284,14 +285,17 @@ type certInput struct {
 	Name string `json:"name"`
 	// Kind is "certificate" or "token"; empty means certificate, so clients
 	// written before tokens existed keep working.
-	Kind            string   `json:"kind"`
-	Environment     string   `json:"environment"`
-	IssuedDate      string   `json:"issued_date"`
-	ExpiryDate      string   `json:"expiry_date"`
-	ReminderDays    []int    `json:"reminder_days"`
-	TeamsWebhookURL string   `json:"teams_webhook_url"`
-	NotifyEmails    []string `json:"notify_emails"`
-	Notes           string   `json:"notes"`
+	Kind         string `json:"kind"`
+	Environment  string `json:"environment"`
+	IssuedDate   string `json:"issued_date"`
+	ExpiryDate   string `json:"expiry_date"`
+	ReminderDays []int  `json:"reminder_days"`
+	// ReminderEscalation is this item's own repeat ladder: omitted or null
+	// follows the tracker-wide one, [] turns repeats off, a list replaces it.
+	ReminderEscalation *reminder.Rules `json:"reminder_escalation"`
+	TeamsWebhookURL    string          `json:"teams_webhook_url"`
+	NotifyEmails       []string        `json:"notify_emails"`
+	Notes              string          `json:"notes"`
 }
 
 func decodeInput(r *http.Request, w http.ResponseWriter) (*certInput, error) {
@@ -324,16 +328,34 @@ func (in *certInput) toCertificate(cfg cfgReader) (*models.Certificate, error) {
 		return nil, err
 	}
 
+	days := normalizeDays(in.ReminderDays, cfg.DefaultReminderDays())
+	var escalation *reminder.Rules
+	if in.ReminderEscalation != nil {
+		rules, err := reminder.Check(*in.ReminderEscalation)
+		if err != nil {
+			return nil, errors.New("Repeat schedule: " + err.Error())
+		}
+		// No milestones and no repeats would leave nothing to fire before the
+		// expiry date itself, which is the one outcome this tracker exists to
+		// prevent.
+		if len(rules) == 0 && len(days) == 0 {
+			return nil, errors.New("Pick at least one reminder milestone, or turn repeats back on — " +
+				"otherwise nothing alerts before it expires")
+		}
+		escalation = &rules
+	}
+
 	return &models.Certificate{
-		Name:         name,
-		Kind:         kind,
-		Environment:  in.Environment,
-		IssuedDate:   issued,
-		ExpiryDate:   expiry,
-		ReminderDays: normalizeDays(in.ReminderDays, cfg.DefaultReminderDays()),
-		TeamsWebhook: strings.TrimSpace(in.TeamsWebhookURL),
-		NotifyEmails: normalizeEmails(in.NotifyEmails),
-		Notes:        strings.TrimSpace(in.Notes),
+		Name:               name,
+		Kind:               kind,
+		Environment:        in.Environment,
+		IssuedDate:         issued,
+		ExpiryDate:         expiry,
+		ReminderDays:       days,
+		ReminderEscalation: escalation,
+		TeamsWebhook:       strings.TrimSpace(in.TeamsWebhookURL),
+		NotifyEmails:       normalizeEmails(in.NotifyEmails),
+		Notes:              strings.TrimSpace(in.Notes),
 	}, nil
 }
 

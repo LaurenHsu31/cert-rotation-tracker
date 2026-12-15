@@ -159,14 +159,15 @@ type decision struct {
 //
 //   - MILESTONES — the per-certificate reminder_days. Each fires exactly once,
 //     the first scan after days-remaining drops to or below it.
-//   - CADENCE — the configured escalation ladder. Once a certificate is inside
+//   - CADENCE — the escalation ladder: the certificate's own if it has one,
+//     otherwise the tracker-wide one. Once a certificate is inside
 //     a rung, the alert repeats on that rung's interval and keeps repeating,
 //     tightening as expiry approaches and continuing after expiry.
 //
 // Whichever fires, at most ONE alert goes out per certificate per scan — the
 // point is to escalate urgency, not to multiply mail.
 func (s *Scheduler) evaluate(c *models.Certificate, sent map[int]bool, today time.Time) decision {
-	interval := s.cfg.ReminderEscalation.IntervalFor(c.DaysRemaining)
+	interval := c.Escalation(s.cfg.ReminderEscalation).IntervalFor(c.DaysRemaining)
 
 	// --- milestones ---
 	var due []int

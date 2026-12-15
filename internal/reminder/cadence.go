@@ -1,6 +1,9 @@
 // Package reminder holds the escalating notification cadence: as a certificate
 // gets closer to expiry, the same alert repeats more often.
 //
+// The ladder is tracker-wide (REMINDER_ESCALATION) unless an individual
+// certificate or token carries its own, which then replaces it entirely.
+//
 // This is a second, independent layer on top of the per-certificate milestone
 // thresholds (reminder_days). Milestones fire ONCE each as they are crossed
 // ("90 days left", "60 days left"); the cadence then keeps nagging on a fixed
@@ -76,6 +79,39 @@ func Parse(spec string, def Rules) (Rules, error) {
 
 func (r Rules) normalize() {
 	sort.Slice(r, func(i, j int) bool { return r[i].WithinDays < r[j].WithinDays })
+}
+
+// Bounds for a ladder someone types into the form for a single item. The
+// tracker-wide ladder comes from the operator's environment and is trusted;
+// these keep one entry's custom schedule sane.
+const (
+	MaxRules      = 10
+	MaxWithinDays = 3650
+)
+
+// Check validates a per-item ladder and returns a sorted copy. An empty
+// ladder is valid and means "no repeats": milestones only.
+func Check(in Rules) (Rules, error) {
+	if len(in) > MaxRules {
+		return nil, fmt.Errorf("at most %d repeat steps", MaxRules)
+	}
+	out := make(Rules, 0, len(in))
+	seen := map[int]bool{}
+	for _, rule := range in {
+		if rule.WithinDays < 0 || rule.WithinDays > MaxWithinDays {
+			return nil, fmt.Errorf("start must be between 0 and %d days before expiry", MaxWithinDays)
+		}
+		if rule.EveryDays < 1 {
+			return nil, fmt.Errorf("repeat interval must be at least 1 day")
+		}
+		if seen[rule.WithinDays] {
+			return nil, fmt.Errorf("%d days is listed twice", rule.WithinDays)
+		}
+		seen[rule.WithinDays] = true
+		out = append(out, rule)
+	}
+	out.normalize()
+	return out, nil
 }
 
 // IntervalFor returns how often to repeat an alert for a certificate with

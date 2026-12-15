@@ -675,6 +675,23 @@ input, select, textarea { font-family: inherit; }
   font-size: 12.5px;
   color: var(--ink-soft);
 }
+/* Per-item repeat steps: "From [14] days left, every [3] days". */
+.repeat-rules { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.repeat-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.field .repeat-rule input[type="number"] {
+  width: 72px;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 13px;
+  text-align: right;
+}
 .checkline { display: flex; align-items: center; gap: 8px; font-weight: 400 !important; }
 .checkline input { width: auto; }
 

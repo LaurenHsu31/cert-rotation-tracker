@@ -3,6 +3,7 @@ package models
 import (
 	"time"
 
+	"certtracker/internal/reminder"
 	"certtracker/internal/severity"
 )
 
@@ -94,11 +95,16 @@ type Certificate struct {
 	IssuedDate   time.Time `json:"issued_date"` // date only
 	ExpiryDate   time.Time `json:"expiry_date"` // date only
 	ReminderDays []int     `json:"reminder_days"`
-	TeamsWebhook string    `json:"teams_webhook_url"`
-	NotifyEmails []string  `json:"notify_emails"`
-	Notes        string    `json:"notes"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	// ReminderEscalation is this item's own repeat ladder. nil (JSON null)
+	// follows the tracker-wide REMINDER_ESCALATION; an empty ladder means no
+	// repeats at all, milestones only; anything else replaces the tracker
+	// ladder outright for this item. See Escalation.
+	ReminderEscalation *reminder.Rules `json:"reminder_escalation"`
+	TeamsWebhook       string          `json:"teams_webhook_url"`
+	NotifyEmails       []string        `json:"notify_emails"`
+	Notes              string          `json:"notes"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
 
 	// Ownership & lifecycle.
 	OwnerID        *int64     `json:"owner_id"`
@@ -233,6 +239,15 @@ func (c *Certificate) Enrich(now time.Time, loc *time.Location, cuts severity.Cu
 		pct = 100
 	}
 	c.LifePercent = pct
+}
+
+// Escalation is the repeat ladder in force for this item: its own when it has
+// one, otherwise the tracker-wide default.
+func (c *Certificate) Escalation(def reminder.Rules) reminder.Rules {
+	if c.ReminderEscalation != nil {
+		return *c.ReminderEscalation
+	}
+	return def
 }
 
 // IsLive reports whether the cert should still be watched by the scheduler.

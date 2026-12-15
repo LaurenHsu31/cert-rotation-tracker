@@ -44,6 +44,37 @@ func TestParseRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestCheckSortsAndKeepsEmpty(t *testing.T) {
+	got, err := Check(Rules{{WithinDays: 3, EveryDays: 1}, {WithinDays: 14, EveryDays: 3}})
+	if err != nil || got.String() != "3:1,14:3" {
+		t.Errorf("Check = %v (%v), want 3:1,14:3", got, err)
+	}
+	empty, err := Check(Rules{})
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Errorf("empty ladder should stay a non-nil empty ladder, got %#v (%v)", empty, err)
+	}
+}
+
+func TestCheckRejectsBadInput(t *testing.T) {
+	for name, in := range map[string]Rules{
+		"zero interval": {{WithinDays: 14, EveryDays: 0}},
+		"negative":      {{WithinDays: -1, EveryDays: 3}},
+		"too far out":   {{WithinDays: MaxWithinDays + 1, EveryDays: 3}},
+		"duplicate":     {{WithinDays: 14, EveryDays: 3}, {WithinDays: 14, EveryDays: 1}},
+	} {
+		if _, err := Check(in); err == nil {
+			t.Errorf("%s: Check should have failed", name)
+		}
+	}
+	tooMany := make(Rules, MaxRules+1)
+	for i := range tooMany {
+		tooMany[i] = Rule{WithinDays: i, EveryDays: 1}
+	}
+	if _, err := Check(tooMany); err == nil {
+		t.Error("more than MaxRules steps should fail")
+	}
+}
+
 func TestParseEmptyFallsBackToDefault(t *testing.T) {
 	got, err := Parse("  ", DefaultRules)
 	if err != nil || got.String() != DefaultRules.String() {

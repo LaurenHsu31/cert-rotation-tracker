@@ -215,12 +215,14 @@ func (s *Store) ApproveRenewal(id int64, note string, actor Actor) (*models.Rene
 		emails                          pq.StringArray
 		ownerID                         sql.NullInt64
 		deletedAt, rotatedAt            sql.NullTime
+		escalation                      sql.NullString
 	)
 	err = tx.QueryRow(
-		`SELECT name, kind, environment, reminder_days, teams_webhook_url, notify_emails,
-		        notes, owner_id, deleted_at, rotated_at
+		`SELECT name, kind, environment, reminder_days, reminder_escalation::text,
+		        teams_webhook_url, notify_emails, notes, owner_id, deleted_at, rotated_at
 		   FROM certificates WHERE id=$1 FOR UPDATE`, certID).
-		Scan(&name, &kind, &env, &days, &webhook, &emails, &notes, &ownerID, &deletedAt, &rotatedAt)
+		Scan(&name, &kind, &env, &days, &escalation, &webhook, &emails, &notes, &ownerID,
+			&deletedAt, &rotatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -243,9 +245,11 @@ func (s *Store) ApproveRenewal(id int64, note string, actor Actor) (*models.Rene
 	if err := tx.QueryRow(
 		`INSERT INTO certificates
 		 (name, kind, environment, issued_date, expiry_date, reminder_days,
-		  teams_webhook_url, notify_emails, notes, owner_id, renewed_from_id)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-		name, kind, env, newIssued, newExpiry, days, webhook, emails, notes, ownerID, certID).
+		  teams_webhook_url, notify_emails, notes, owner_id, renewed_from_id,
+		  reminder_escalation)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING id`,
+		name, kind, env, newIssued, newExpiry, days, webhook, emails, notes, ownerID, certID,
+		escalation).
 		Scan(&newCertID); err != nil {
 		return nil, nil, err
 	}

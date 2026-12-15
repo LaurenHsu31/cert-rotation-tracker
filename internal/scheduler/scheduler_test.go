@@ -148,3 +148,82 @@ func TestCadenceDueAcrossMonthBoundary(t *testing.T) {
 		t.Error("only 3 days elapsed; a 5-day interval is not due")
 	}
 }
+
+// alertDays replays one scan a day from `from` down to `to` days remaining,
+// feeding each decision back the way RunOnce records it, and returns the
+// days-remaining values on which an alert went out.
+func alertDays(s *Scheduler, c *models.Certificate, from, to int) []int {
+	start := time.Date(2026, 8, 21, 0, 0, 0, 0, time.UTC)
+	sent := map[int]bool{}
+	var out []int
+	for d := from; d >= to; d-- {
+		today := start.AddDate(0, 0, from-d)
+		c.DaysRemaining = d
+		dec := s.evaluate(c, sent, today)
+		if !dec.send {
+			continue
+		}
+		for _, t := range dec.thresholds {
+			sent[t] = true
+		}
+		last := today
+		c.LastNotifiedOn = &last
+		out = append(out, d)
+	}
+	return out
+}
+
+func sameDays(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestPerItemLadderReplacesTrackerLadder(t *testing.T) {
+	s := testScheduler()
+
+	// A token with only the 10-day milestone and its own "from 14 days out,
+	// every 3 days" schedule. The tracker ladder (every 5 under 45, every 3
+	// under 30, daily under 10) must play no part.
+	custom := reminder.Rules{{WithinDays: 14, EveryDays: 3}}
+	c := &models.Certificate{ID: 1, ReminderDays: []int{10}, ReminderEscalation: &custom}
+	got := alertDays(s, c, 60, -4)
+	want := []int{14, 11, 10, 7, 4, 1, -1, -4}
+	if !sameDays(got, want) {
+		t.Errorf("custom ladder alerted on %v, want %v", got, want)
+	}
+}
+
+func TestRepeatsOffLeavesOnlyMilestones(t *testing.T) {
+	s := testScheduler()
+
+	// An empty ladder is "no repeats": the 10-day milestone fires once, then
+	// the one-off expired alert, and nothing else.
+	off := reminder.Rules{}
+	c := &models.Certificate{ID: 1, ReminderDays: []int{10}, ReminderEscalation: &off}
+	got := alertDays(s, c, 60, -5)
+	want := []int{10, -1}
+	if !sameDays(got, want) {
+		t.Errorf("repeats off alerted on %v, want %v", got, want)
+	}
+}
+
+func TestNoOwnLadderFollowsTrackerLadder(t *testing.T) {
+	s := testScheduler()
+
+	// nil ladder: the 10-day milestone alone still gets the tracker-wide
+	// repeats — which is the behaviour that surprises people who expected
+	// "10d" to mean only 10 days.
+	c := &models.Certificate{ID: 1, ReminderDays: []int{10}}
+	got := alertDays(s, c, 60, 8)
+	want := []int{45, 40, 35, 30, 27, 24, 21, 18, 15, 12, 10, 9, 8}
+	if !sameDays(got, want) {
+		t.Errorf("tracker ladder alerted on %v, want %v", got, want)
+	}
+}

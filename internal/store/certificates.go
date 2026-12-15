@@ -2,12 +2,14 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/lib/pq"
 
 	"certtracker/internal/models"
+	"certtracker/internal/reminder"
 )
 
 var (
@@ -29,6 +31,7 @@ const certSelect = `
 	       c.created_at, c.updated_at,
 	       c.owner_id, COALESCE(u.username, ''), c.deleted_at, c.deletion_reason,
 	       c.rotated_at, c.renewed_from_id, c.last_notified_on,
+	       c.reminder_escalation::text,
 	       (SELECT r.id FROM renewals r
 	         WHERE r.certificate_id = c.id AND r.status = 'pending_review' LIMIT 1),
 	       (SELECT d.id FROM deletion_requests d
@@ -44,7 +47,8 @@ const certReturning = `
 	          reminder_days, teams_webhook_url, notify_emails, notes,
 	          created_at, updated_at,
 	          owner_id, '', deleted_at, deletion_reason, rotated_at,
-	          renewed_from_id, last_notified_on, NULL::bigint, NULL::bigint`
+	          renewed_from_id, last_notified_on, reminder_escalation::text,
+	          NULL::bigint, NULL::bigint`
 
 func scanCert(row rowScanner) (*models.Certificate, error) {
 	var c models.Certificate
@@ -52,15 +56,21 @@ func scanCert(row rowScanner) (*models.Certificate, error) {
 	var emails pq.StringArray
 	var ownerID, renewedFrom, pendingRenewal, pendingDeletion sql.NullInt64
 	var deletedAt, rotatedAt, lastNotified sql.NullTime
+	var escalation sql.NullString
 
 	if err := row.Scan(
 		&c.ID, &c.Name, &c.Kind, &c.Environment, &c.IssuedDate, &c.ExpiryDate,
 		&days, &c.TeamsWebhook, &emails, &c.Notes, &c.CreatedAt, &c.UpdatedAt,
 		&ownerID, &c.OwnerUsername, &deletedAt, &c.DeletionReason, &rotatedAt,
-		&renewedFrom, &lastNotified, &pendingRenewal, &pendingDeletion,
+		&renewedFrom, &lastNotified, &escalation, &pendingRenewal, &pendingDeletion,
 	); err != nil {
 		return nil, err
 	}
+	esc, err := escalationFromDB(escalation)
+	if err != nil {
+		return nil, err
+	}
+	c.ReminderEscalation = esc
 	c.ReminderDays = fromInt64Slice(days)
 	c.NotifyEmails = []string(emails)
 	if c.NotifyEmails == nil {
@@ -90,6 +100,37 @@ func nullTime(v sql.NullTime) *time.Time {
 	}
 	t := v.Time
 	return &t
+}
+
+// escalationFromDB decodes the reminder_escalation column. SQL NULL (and a
+// stray JSON null) mean "follow the tracker-wide ladder"; anything else is
+// this item's own ladder, an empty one included.
+func escalationFromDB(v sql.NullString) (*reminder.Rules, error) {
+	if !v.Valid || v.String == "null" {
+		return nil, nil
+	}
+	rules := reminder.Rules{}
+	if err := json.Unmarshal([]byte(v.String), &rules); err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		rules = reminder.Rules{}
+	}
+	return &rules, nil
+}
+
+// escalationToDB is the inverse, as a text parameter for a ::jsonb cast. It
+// never writes JSON null: an item without its own ladder is SQL NULL.
+func escalationToDB(r *reminder.Rules) sql.NullString {
+	if r == nil {
+		return sql.NullString{}
+	}
+	rules := *r
+	if rules == nil {
+		rules = reminder.Rules{}
+	}
+	b, _ := json.Marshal(rules) // a slice of two ints cannot fail to marshal
+	return sql.NullString{String: string(b), Valid: true}
 }
 
 // lib/pq scans/values []int64 and []string via concrete Array types; []int is
@@ -177,11 +218,12 @@ func (s *Store) CreateCertificate(c *models.Certificate, actor Actor) (*models.C
 	created, err := scanCert(tx.QueryRow(
 		`INSERT INTO certificates
 		 (name, kind, environment, issued_date, expiry_date, reminder_days,
-		  teams_webhook_url, notify_emails, notes, owner_id, renewed_from_id)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`+certReturning,
+		  teams_webhook_url, notify_emails, notes, owner_id, renewed_from_id,
+		  reminder_escalation)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)`+certReturning,
 		c.Name, c.Kind, c.Environment, c.IssuedDate, c.ExpiryDate,
 		toInt64Slice(c.ReminderDays), c.TeamsWebhook, pq.StringArray(c.NotifyEmails),
-		c.Notes, actor.ID, c.RenewedFromID))
+		c.Notes, actor.ID, c.RenewedFromID, escalationToDB(c.ReminderEscalation)))
 	if err != nil {
 		return nil, err
 	}
@@ -248,11 +290,11 @@ func (s *Store) UpdateCertificate(c *models.Certificate, actor Actor, isAdmin bo
 		`UPDATE certificates SET
 		   name=$1, environment=$2, issued_date=$3, expiry_date=$4,
 		   reminder_days=$5, teams_webhook_url=$6, notify_emails=$7, notes=$8,
-		   updated_at=now()
+		   reminder_escalation=$10::jsonb, updated_at=now()
 		 WHERE id=$9`+certReturning,
 		c.Name, c.Environment, c.IssuedDate, c.ExpiryDate,
 		toInt64Slice(c.ReminderDays), c.TeamsWebhook, pq.StringArray(c.NotifyEmails),
-		c.Notes, c.ID))
+		c.Notes, c.ID, escalationToDB(c.ReminderEscalation)))
 	if err != nil {
 		return nil, err
 	}
