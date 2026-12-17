@@ -25,8 +25,9 @@ One central instance tracks them across all environments (`dev` / `stg` /
   are never spammed twice in a day.
 - **Certificates and tokens.** An API or service token expires and needs
   rotating exactly like a certificate, so both are tracked the same way. The
-  type is picked when you add it, drives the wording in every notification, and
-  is fixed thereafter — its history already refers to it by that name.
+  type is picked when you add it and drives the wording in every notification.
+  Picked the wrong one? The owner or an admin can change it under Edit; the
+  change is recorded, and earlier history keeps the type it was written with.
 - **Ownership, not a free-for-all.** Whoever creates a certificate owns it. Only
   the owner and administrators can edit, delete or test it; everyone else gets a
   read-only view with the Teams webhook URL and recipient list redacted.
@@ -179,11 +180,14 @@ Rotating an entry carries its repeat schedule over to the replacement.
 Authentication is local accounts with server-side sessions — no external
 identity provider needed, so the tracker still runs air-gapped.
 
-| | read everything | edit / test / request deletion | approve a rotation or deletion | manage users, audit, run scan |
-|---|---|---|---|---|
-| **owner** | ✅ | ✅ own only | ✅ others' requests | — |
-| **user** | ✅ (redacted) | — | ✅ others' requests | — |
-| **admin** | ✅ | ✅ any | ✅ others' requests | ✅ |
+| | read everything | edit / test / request deletion | submit a renewal | approve a rotation or deletion | manage users, audit, run scan |
+|---|---|---|---|---|---|
+| **owner** | ✅ | ✅ own only | ✅ | ✅ others' requests | — |
+| **user** | ✅ (redacted) | — | ✅ any live item | ✅ others' requests | — |
+| **admin** | ✅ | ✅ any | ✅ | ✅ others' requests | ✅ |
+
+Submitting a renewal is open to everyone because it changes nothing by itself:
+a different person still has to check the evidence and approve it.
 
 Nobody — administrators included — can delete a tracked certificate or token on
 their own; see [Deletion workflow](#deletion-workflow-four-eyes).
@@ -199,6 +203,10 @@ Details worth knowing:
   certificates need an admin to unstick.
 - **Soft delete.** Deletes hide the row; an admin can restore it. Any open
   renewal request on a deleted certificate is withdrawn automatically.
+- **Managing accounts.** On the **Users** screen an admin can change anyone's
+  role (user ⇄ admin), email address, display name and disabled state, and set
+  a temporary password. A role change takes effect on that person's very next
+  request, and the audit log records the old and new values.
 - **Accounts are disabled, never deleted**, so ownership and audit history keep
   pointing at a real person. Disabling kills that account's live sessions
   immediately. The tracker refuses to demote or disable the last active admin.
@@ -269,7 +277,7 @@ Marking a certificate renewed is a two-person operation, so no single account
 can retire a certificate and quietly stop its alerts.
 
 ```
-owner clicks "Mark renewed"
+anyone signed in clicks "Renew" (owner or not)
   ├─ new issued + expiry dates
   └─ proof image (PNG/JPEG/WebP/GIF, validated by magic bytes, ≤ MAX_UPLOAD_MB)
          │
@@ -280,7 +288,7 @@ owner clicks "Mark renewed"
          │
     ┌────┴────┐
  approve    reject (reason required)
-    │            └─ owner fixes it and resubmits
+    │            └─ the submitter fixes it and resubmits
     ▼
  one transaction:
    • old certificate  → rotated_at set, stops alerting
@@ -411,13 +419,13 @@ All `/api/*` routes except the three marked *public* require a session cookie
 | `GET` | `/api/certificates` | any | List, enriched, most-urgent first (redacted unless owned) |
 | `POST` | `/api/certificates` | any | Create (`kind`: `certificate` \| `token`, default `certificate`) — you become the owner |
 | `GET` | `/api/certificates/{id}` | any | Read |
-| `PUT` | `/api/certificates/{id}` | owner/admin | Update (re-arms reminders if expiry changed) |
+| `PUT` | `/api/certificates/{id}` | owner/admin | Update (re-arms reminders if expiry changed; `kind` changes the type, omitted keeps it) |
 | `DELETE` | `/api/certificates/{id}` | — | Gone: answers `409` pointing at the deletion workflow |
 | `POST` | `/api/certificates/{id}/restore` | admin | Undo a soft delete (clears the recorded reason) |
 | `PUT` | `/api/certificates/{id}/owner` | owner/admin | Transfer ownership |
 | `POST` | `/api/certificates/{id}/test` | owner/admin | Send a test notification |
 | `GET` | `/api/certificates/{id}/audit` | owner/admin | History of one certificate |
-| `POST` | `/api/certificates/{id}/renewals` | owner/admin | Open a renewal request (multipart, with evidence) |
+| `POST` | `/api/certificates/{id}/renewals` | any | Open a renewal request (multipart, with evidence) |
 | `GET` | `/api/renewals` | any | List requests (`?status=`, `?certificate_id=`) |
 | `GET` | `/api/renewals/{id}` | any | Read one |
 | `GET` | `/api/renewals/{id}/evidence` | any | The proof image |

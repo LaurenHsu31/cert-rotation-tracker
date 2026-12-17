@@ -317,6 +317,8 @@ func (a *API) storeError(w http.ResponseWriter, op string, err error) {
 		writeError(w, http.StatusConflict, store.ErrRenewalOpen.Error())
 	case errors.Is(err, store.ErrSelfReview):
 		writeError(w, http.StatusForbidden, store.ErrSelfReview.Error())
+	case errors.Is(err, store.ErrNotSubmitter):
+		writeError(w, http.StatusForbidden, store.ErrNotSubmitter.Error())
 	case errors.Is(err, store.ErrDeletionNotFound):
 		writeError(w, http.StatusNotFound, "Deletion request not found")
 	case errors.Is(err, store.ErrDeletionNotOpen):

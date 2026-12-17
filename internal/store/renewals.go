@@ -18,6 +18,10 @@ var (
 	ErrRenewalOpen     = errors.New("this certificate already has an open renewal request")
 	ErrSelfReview      = errors.New("a renewal must be reviewed by someone other than the person who submitted it")
 	ErrNoEvidence      = errors.New("renewal evidence is required")
+	// ErrNotSubmitter: withdrawing is for whoever opened the request. Now that
+	// anyone may open one, the item's owner can face a request they did not
+	// submit; theirs to reject, not to withdraw.
+	ErrNotSubmitter = errors.New("only the person who submitted this request, or an administrator, can withdraw it — reject it instead")
 )
 
 // renewalSelect deliberately omits the evidence blob — listing a queue of
@@ -116,10 +120,12 @@ func (s *Store) GetRenewalEvidence(id int64) (*Evidence, error) {
 
 // ---------- writes ----------
 
-// CreateRenewal opens a renewal request against a certificate. The caller must
-// already own the certificate (or be an admin); the check runs under the same
-// row lock as the insert.
-func (s *Store) CreateRenewal(r *models.Renewal, evidence []byte, actor Actor, isAdmin bool) (*models.Renewal, error) {
+// CreateRenewal opens a renewal request against a certificate. Any signed-in
+// user may open one, owner or not: a request changes nothing by itself, and a
+// different person still has to approve it, so the four-eyes rule rather than
+// ownership is what protects the rotation. The certificate only has to be
+// live, checked under the same row lock as the insert.
+func (s *Store) CreateRenewal(r *models.Renewal, evidence []byte, actor Actor) (*models.Renewal, error) {
 	if len(evidence) == 0 {
 		return nil, ErrNoEvidence
 	}
@@ -129,7 +135,7 @@ func (s *Store) CreateRenewal(r *models.Renewal, evidence []byte, actor Actor, i
 	}
 	defer tx.Rollback()
 
-	if _, err := lockCertForWrite(tx, r.CertificateID, actor, isAdmin, true); err != nil {
+	if err := lockLiveCert(tx, r.CertificateID); err != nil {
 		return nil, err
 	}
 
@@ -365,7 +371,7 @@ func (s *Store) WithdrawRenewal(id int64, actor Actor, isAdmin bool) (*models.Re
 		return nil, err
 	}
 	if !isAdmin && submittedBy != actor.ID {
-		return nil, ErrForbidden
+		return nil, ErrNotSubmitter
 	}
 
 	if _, err := tx.Exec(

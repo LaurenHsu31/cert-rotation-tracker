@@ -1054,10 +1054,12 @@ createApp({
           return (d.via === "renewal"
             ? kindLabel(d.kind) + " created as the replacement for #" + d.renewed_from_id + ", expiring " + d.expiry_date
             : kindLabel(d.kind) + " created, expiring " + d.expiry_date);
-        case "certificate.update":
-          return d.expiry_changed
-            ? "Updated — expiry moved from " + d.prev_expiry + " to " + d.expiry_date + " (reminders re-armed)"
-            : "Updated settings";
+        case "certificate.update": {
+          const parts = [];
+          if (d.kind_changed) parts.push("type changed from " + kindLower(d.prev_kind) + " to " + kindLower(d.kind));
+          if (d.expiry_changed) parts.push("expiry moved from " + d.prev_expiry + " to " + d.expiry_date + " (reminders re-armed)");
+          return parts.length ? "Updated — " + parts.join("; ") : "Updated settings";
+        }
         case "certificate.delete": return "Deleted after review — reason: " + (d.reason || "not recorded");
         case "certificate.restore": return "Restored";
         case "certificate.transfer_owner": return "Owner changed to " + d.new_owner;
@@ -1071,7 +1073,15 @@ createApp({
         case "deletion.reject": return "Deletion refused: " + (d.review_note || "");
         case "deletion.withdraw": return "Deletion request withdrawn";
         case "user.create": return "Created user " + (d.email || d.username) + " (" + d.role + ")";
-        case "user.update": return "Updated user " + d.username + " — role " + d.role + (d.disabled ? ", disabled" : "");
+        case "user.update": {
+          const parts = [];
+          if (d.prev_role && d.prev_role !== d.role) parts.push("role changed from " + d.prev_role + " to " + d.role);
+          else parts.push("role " + d.role);
+          if (d.prev_email !== undefined && d.prev_email !== d.email) parts.push("email changed from " + (d.prev_email || "none") + " to " + d.email);
+          if (d.prev_disabled !== undefined && d.prev_disabled !== d.disabled) parts.push(d.disabled ? "disabled" : "re-enabled");
+          else if (d.disabled) parts.push("disabled");
+          return "Updated user " + d.username + " — " + parts.join(", ");
+        }
         case "user.password_change": return d.self_service ? "Changed their own password" : "Password reset by an administrator";
         case "user.password_reset": return "A one-time password was mailed to them after a forgotten-password request from " + (d.remote || "unknown");
         case "auth.login": return "Signed in from " + (d.remote || "unknown");
@@ -1588,10 +1598,12 @@ createApp({
             </svg>
           </button>
           <span class="spacer"></span>
+          <!-- Anyone may ask: a renewal changes nothing until a second person
+               approves it, so ownership is not what protects it. -->
+          <button v-if="!c.pending_renewal_id && !c.pending_deletion_id" class="btn btn-sm btn-accent"
+                  title="Mark renewed — needs proof and a second person's approval"
+                  @click="openRenew(c)">Renew</button>
           <template v-if="c.can_edit">
-            <button v-if="!c.pending_renewal_id && !c.pending_deletion_id" class="btn btn-sm btn-accent"
-                    title="Mark renewed — needs proof and a second person's approval"
-                    @click="openRenew(c)">Renew</button>
             <button class="btn btn-sm btn-ghost" @click="openEdit(c)">Edit</button>
             <div class="menu-wrap">
               <button class="icon-btn" title="More actions" aria-label="More actions"
@@ -1611,7 +1623,7 @@ createApp({
             </div>
           </template>
           <span v-else class="read-only-note"
-                title="Only the owner and administrators can edit this certificate or see its webhook URL and recipient list">
+                title="Only the owner and administrators can edit this certificate or see its webhook URL and recipient list. Anyone can submit a renewal for review.">
             Read-only · {{ c.owner_username || 'unowned' }}
           </span>
         </div>
@@ -1901,11 +1913,13 @@ createApp({
           <label>Type</label>
           <div class="day-toggle">
             <button v-for="k in kindOptions" :key="k.key" type="button"
-              :class="{ on: form.kind === k.key }" :disabled="!!editing"
+              :class="{ on: form.kind === k.key }"
               @click="form.kind = k.key">{{ k.label }}</button>
           </div>
-          <span v-if="editing" class="hint">The type is fixed once created — its history and past
-            notifications already refer to it by name.</span>
+          <span v-if="editing && form.kind !== (editing.kind || 'certificate')" class="hint">
+            Changing it from {{ kindLower(editing.kind) }} to {{ kindLower(form.kind) }}. Future
+            notifications use the new type; notifications already sent and earlier history keep
+            the old one. The change is recorded in its history.</span>
           <span v-else-if="form.kind === 'token'" class="hint">Tokens expire and need rotating just
             like certificates, and get the same reminders and four-eyes rotation.</span>
           <span v-else class="hint">Reminders, rotation review and deletion review work the same for both.</span>

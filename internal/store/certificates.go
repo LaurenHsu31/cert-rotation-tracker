@@ -266,8 +266,33 @@ func lockCertForWrite(tx *sql.Tx, id int64, actor Actor, isAdmin bool, requireLi
 	return nullInt(owner), nil
 }
 
+// lockLiveCert locks a certificate row and confirms it is still live, with no
+// ownership rule. It is for actions any signed-in user may start because a
+// second person has to approve them before anything changes.
+func lockLiveCert(tx *sql.Tx, id int64) error {
+	var deletedAt, rotatedAt sql.NullTime
+	err := tx.QueryRow(
+		`SELECT deleted_at, rotated_at FROM certificates WHERE id=$1 FOR UPDATE`, id).
+		Scan(&deletedAt, &rotatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if deletedAt.Valid || rotatedAt.Valid {
+		return ErrCertLocked
+	}
+	return nil
+}
+
 // UpdateCertificate writes new values, enforcing owner-or-admin. If the expiry
 // date changed the reminder state is cleared so the cycle re-arms.
+//
+// An empty c.Kind keeps the stored kind; anything else changes it. Fixing a
+// token that was filed as a certificate is an ordinary correction, recorded in
+// the audit row with the kind it had before. Earlier audit rows keep the kind
+// they were written with, which is what the item was called at the time.
 func (s *Store) UpdateCertificate(c *models.Certificate, actor Actor, isAdmin bool) (*models.Certificate, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -280,9 +305,9 @@ func (s *Store) UpdateCertificate(c *models.Certificate, actor Actor, isAdmin bo
 	}
 
 	var prevExpiry time.Time
-	var prevName string
-	if err := tx.QueryRow(`SELECT expiry_date, name FROM certificates WHERE id=$1`, c.ID).
-		Scan(&prevExpiry, &prevName); err != nil {
+	var prevName, prevKind string
+	if err := tx.QueryRow(`SELECT expiry_date, name, kind FROM certificates WHERE id=$1`, c.ID).
+		Scan(&prevExpiry, &prevName, &prevKind); err != nil {
 		return nil, err
 	}
 
@@ -290,11 +315,12 @@ func (s *Store) UpdateCertificate(c *models.Certificate, actor Actor, isAdmin bo
 		`UPDATE certificates SET
 		   name=$1, environment=$2, issued_date=$3, expiry_date=$4,
 		   reminder_days=$5, teams_webhook_url=$6, notify_emails=$7, notes=$8,
-		   reminder_escalation=$10::jsonb, updated_at=now()
+		   reminder_escalation=$10::jsonb, kind=COALESCE(NULLIF($11, ''), kind),
+		   updated_at=now()
 		 WHERE id=$9`+certReturning,
 		c.Name, c.Environment, c.IssuedDate, c.ExpiryDate,
 		toInt64Slice(c.ReminderDays), c.TeamsWebhook, pq.StringArray(c.NotifyEmails),
-		c.Notes, c.ID, escalationToDB(c.ReminderEscalation)))
+		c.Notes, c.ID, escalationToDB(c.ReminderEscalation), c.Kind))
 	if err != nil {
 		return nil, err
 	}
@@ -315,6 +341,8 @@ func (s *Store) UpdateCertificate(c *models.Certificate, actor Actor, isAdmin bo
 		"expiry_changed": !prevExpiry.Equal(updated.ExpiryDate),
 		"prev_expiry":    models.DateOnly(prevExpiry),
 		"renamed_from":   prevName,
+		"kind_changed":   prevKind != updated.Kind,
+		"prev_kind":      prevKind,
 	}); err != nil {
 		return nil, err
 	}

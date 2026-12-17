@@ -122,6 +122,12 @@ func (a *API) updateCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cert.ID = id
+	// On create an omitted kind means "certificate"; on update it means "leave
+	// it as it is", so a client that never sends the field cannot quietly turn
+	// a token into a certificate.
+	if strings.TrimSpace(in.Kind) == "" {
+		cert.Kind = ""
+	}
 
 	updated, err := a.store.UpdateCertificate(cert, actor, isAdmin)
 	if err != nil {

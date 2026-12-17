@@ -132,6 +132,13 @@ func (a *API) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Read the account first so the audit row can say what changed — "role
+	// user → admin" is the line someone will be looking for later.
+	prev, err := a.store.GetUser(id)
+	if err != nil {
+		a.storeError(w, "get user", err)
+		return
+	}
 	u, err := a.store.UpdateUser(id, in.DisplayName, email, in.Role, in.Disabled)
 	if err != nil {
 		a.storeError(w, "update user", err)
@@ -139,6 +146,8 @@ func (a *API) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.store.Audit(actor, store.ActionUserUpdate, "user", &u.ID, map[string]any{
 		"username": u.Username, "role": u.Role, "disabled": u.Disabled,
+		"email": u.Email, "prev_role": prev.Role, "prev_email": prev.Email,
+		"prev_disabled": prev.Disabled,
 	}); err != nil {
 		a.log.Warn("audit update user", "error", err)
 	}

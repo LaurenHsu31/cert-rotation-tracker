@@ -75,9 +75,10 @@ func (a *API) getRenewal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
-// submitRenewal opens a renewal request: the owner states the new validity
-// dates and attaches a picture of the new certificate as proof. Nothing is
-// marked rotated here — that needs a second person's approval.
+// submitRenewal opens a renewal request: whoever rotated it — owner or not —
+// states the new validity dates and attaches a picture of the new certificate
+// as proof. Nothing is marked rotated here — that needs a second person's
+// approval, which is why ownership is not required to ask.
 func (a *API) submitRenewal(w http.ResponseWriter, r *http.Request) {
 	certID, ok := parseID(w, r)
 	if !ok {
@@ -140,7 +141,7 @@ func (a *API) submitRenewal(w http.ResponseWriter, r *http.Request) {
 		EvidenceFilename: safeFilename(header.Filename, allowedEvidenceTypes[mime]),
 	}
 
-	created, err := a.store.CreateRenewal(renewal, data, actor, isAdmin)
+	created, err := a.store.CreateRenewal(renewal, data, actor)
 	if err != nil {
 		a.storeError(w, "create renewal", err)
 		return

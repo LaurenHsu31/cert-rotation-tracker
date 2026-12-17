@@ -277,7 +277,12 @@ func (s *Store) UpdateUser(id int64, displayName, email, role string, disabled b
 		        disabled_at = CASE WHEN $4 THEN COALESCE(disabled_at, now()) ELSE NULL END,
 		        updated_at = now()
 		  WHERE id=$5 RETURNING `+userColumns,
-		strings.TrimSpace(displayName), strings.TrimSpace(email), role, disabled, id))
+		strings.TrimSpace(displayName), NormalizeEmail(email), role, disabled, id))
+	if isUniqueViolation(err) {
+		// Moving an account onto an address another account already signs in
+		// with is a conflict to report, not a server fault.
+		return nil, uniqueUserErr(err)
+	}
 	if err != nil {
 		return nil, err
 	}
